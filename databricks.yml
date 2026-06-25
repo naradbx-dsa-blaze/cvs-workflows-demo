@@ -1,0 +1,43 @@
+bundle:
+  name: cvs-workflows-demo
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog holding the CVS demo data
+    default: users
+  schema:
+    description: Schema holding the CVS star schema
+    default: narasimha_kamathardi
+  notification_email:
+    description: Address for job notifications
+    default: narasimha.kamathardi@databricks.com
+  warehouse_id:
+    description: Serverless SQL warehouse for the SQL task
+    default: 862f1d757f0424f7
+  landing_path:
+    description: UC volume path watched by the file-arrival trigger
+    default: /Volumes/users/narasimha_kamathardi/workflow_landing/
+
+# CI/CD: point a job at this Git repo so production runs execute version-controlled
+# source straight from Git rather than the workspace copy (see resources/orchestration_job.yml).
+# git_source is set per-target below so dev runs use the deployed workspace files.
+
+targets:
+  dev:
+    default: true
+    mode: development
+    workspace:
+      host: https://e2-demo-field-eng.cloud.databricks.com
+      profile: e2-demo-field-eng
+
+  prod:
+    mode: production
+    workspace:
+      host: https://e2-demo-field-eng.cloud.databricks.com
+      profile: e2-demo-field-eng
+      root_path: /Workspace/Users/narasimha.kamathardi@databricks.com/.bundle/${bundle.name}/${bundle.target}
+    run_as:
+      user_name: narasimha.kamathardi@databricks.com

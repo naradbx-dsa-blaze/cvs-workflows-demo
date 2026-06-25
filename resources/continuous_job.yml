@@ -1,0 +1,41 @@
+# =============================================================================
+# JOB 3 — Continuous Monitor
+# Covers: continuous run (always-on, auto-restart) with structured streaming.
+# Deployed PAUSED so it doesn't run indefinitely; unpause live to demo.
+# =============================================================================
+resources:
+  jobs:
+    cvs_continuous_monitor:
+      name: "[${bundle.target}] CVS Pharmacy — Continuous Monitor"
+
+      # --- Continuous run: one active run, auto-restarts on completion/failure ---
+      continuous:
+        pause_status: PAUSED
+
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.schema}
+
+      environments:
+        - environment_key: serverless_env
+          spec:
+            client: "3"
+
+      email_notifications:
+        on_failure:
+          - ${var.notification_email}
+
+      tasks:
+        - task_key: stream_monitor
+          notebook_task:
+            notebook_path: ../src/notebooks/continuous_monitor.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+          environment_key: serverless_env
+
+      permissions:
+        - level: CAN_MANAGE_RUN
+          group_name: users

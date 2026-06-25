@@ -1,0 +1,156 @@
+# =============================================================================
+# JOB 1 — Daily Orchestration (the showcase DAG)
+# Covers: task types, dependencies, condition task, for_each, parameters,
+#         task values, cron schedule, retries, timeout, health, alerts, concurrency.
+# =============================================================================
+resources:
+  jobs:
+    cvs_daily_orchestration:
+      name: "[${bundle.target}] CVS Pharmacy — Daily Orchestration"
+
+      # --- Reliability: at most one run at a time; extra triggers queue ---
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+
+      # --- Parameterization: job-level params reachable by every task ---
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.schema}
+        - name: batch_size
+          default: "25000"
+        - name: run_date
+          default: "{{job.start_time.iso_date}}"
+        - name: threshold
+          default: "0.15"
+
+      # --- Scheduling: cron-based (PAUSED so it only runs on demand in the demo) ---
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"   # daily at 06:00
+        timezone_id: America/Los_Angeles
+        pause_status: PAUSED
+
+      # --- Monitoring: health rule on total run duration ---
+      health:
+        rules:
+          - metric: RUN_DURATION_SECONDS
+            op: GREATER_THAN
+            value: 1800
+
+      # --- Monitoring & Alerts: email + webhook notifications ---
+      email_notifications:
+        on_start:
+          - ${var.notification_email}
+        on_success:
+          - ${var.notification_email}
+        on_failure:
+          - ${var.notification_email}
+        on_duration_warning_threshold_exceeded:
+          - ${var.notification_email}
+      notification_settings:
+        no_alert_for_skipped_runs: false
+        no_alert_for_canceled_runs: true
+
+      # --- Serverless environment shared by Python/notebook tasks ---
+      environments:
+        - environment_key: serverless_env
+          spec:
+            client: "3"
+
+      tasks:
+        # 1) Notebook task — ingest, publishes task values
+        - task_key: ingest
+          notebook_task:
+            notebook_path: ../src/notebooks/01_ingest.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+              batch_size: "{{job.parameters.batch_size}}"
+              run_date: "{{job.parameters.run_date}}"
+          environment_key: serverless_env
+          # Reliability: retry transient failures
+          max_retries: 2
+          min_retry_interval_millis: 30000
+          retry_on_timeout: true
+          timeout_seconds: 900
+
+        # 2) Notebook task — DQ gate, reads upstream task values, publishes dq_status
+        - task_key: dq_gate
+          depends_on:
+            - task_key: ingest
+          notebook_task:
+            notebook_path: ../src/notebooks/02_dq_gate.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+          environment_key: serverless_env
+          max_retries: 1
+
+        # 3) Condition task — branch on the DQ status task value
+        - task_key: check_dq
+          depends_on:
+            - task_key: dq_gate
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.dq_gate.values.dq_status}}"
+            right: "PASS"
+
+        # 4a) TRUE branch — SQL task on serverless warehouse
+        - task_key: refresh_metrics
+          depends_on:
+            - task_key: check_dq
+              outcome: "true"
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            file:
+              path: ../src/sql/refresh_daily_metrics.sql
+            parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+        # 4b) FALSE branch — alert notebook
+        - task_key: alert_on_fail
+          depends_on:
+            - task_key: check_dq
+              outcome: "false"
+          notebook_task:
+            notebook_path: ../src/notebooks/05_alert_on_fail.py
+          environment_key: serverless_env
+
+        # 5) for_each task — fan out the anomaly scan across regions
+        - task_key: anomaly_scan
+          depends_on:
+            - task_key: refresh_metrics
+          for_each_task:
+            inputs: '["Northeast", "Southeast", "Midwest", "Southwest", "West"]'
+            concurrency: 3
+            task:
+              task_key: scan_region
+              notebook_task:
+                notebook_path: ../src/notebooks/03_anomaly_scan.py
+                base_parameters:
+                  catalog: "{{job.parameters.catalog}}"
+                  schema: "{{job.parameters.schema}}"
+                  region: "{{input}}"
+                  threshold: "{{job.parameters.threshold}}"
+              environment_key: serverless_env
+              max_retries: 1
+
+        # 6) Fan-in summary — runs regardless of which branch executed
+        - task_key: run_summary
+          depends_on:
+            - task_key: anomaly_scan
+            - task_key: alert_on_fail
+          run_if: ALL_DONE
+          notebook_task:
+            notebook_path: ../src/notebooks/04_summary.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+          environment_key: serverless_env
+
+      permissions:
+        - level: CAN_MANAGE_RUN
+          group_name: users

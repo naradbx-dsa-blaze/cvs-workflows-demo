@@ -1,0 +1,59 @@
+# =============================================================================
+# JOB 2 — Event-Driven Ingest
+# Covers: file-arrival trigger (active) + table-update trigger (documented variant).
+# Drop a file in the watched UC volume to fire it.
+# =============================================================================
+resources:
+  jobs:
+    cvs_event_driven_ingest:
+      name: "[${bundle.target}] CVS Pharmacy — Event-Driven Ingest"
+      max_concurrent_runs: 1
+
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.schema}
+        - name: landing_path
+          default: ${var.landing_path}
+
+      # --- Event-driven trigger: fire when files land in the UC volume ---
+      trigger:
+        pause_status: PAUSED
+        file_arrival:
+          url: ${var.landing_path}
+          min_time_between_triggers_seconds: 90
+          wait_after_last_change_seconds: 90
+
+      # --- Alternative (table-update) trigger — uncomment to switch trigger style:
+      # trigger:
+      #   pause_status: PAUSED
+      #   table_update:
+      #     table_names:
+      #       - ${var.catalog}.${var.schema}.fact_prescriptions
+      #     condition: ANY_UPDATED
+      #     min_time_between_triggers_seconds: 300
+
+      environments:
+        - environment_key: serverless_env
+          spec:
+            client: "3"
+
+      email_notifications:
+        on_failure:
+          - ${var.notification_email}
+
+      tasks:
+        - task_key: process_arrived_files
+          notebook_task:
+            notebook_path: ../src/notebooks/event_ingest_file.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+              landing_path: "{{job.parameters.landing_path}}"
+          environment_key: serverless_env
+          max_retries: 1
+
+      permissions:
+        - level: CAN_MANAGE_RUN
+          group_name: users
